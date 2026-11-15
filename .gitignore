@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Windows / WSL metadata
+*:Zone.Identifier
+
+# Environment & secrets
+.env
+.venv/
+venv/
+
+# Runtime data from the app
+db/incoming/
+db/files/
+db/*.json
+*.part
+*.log

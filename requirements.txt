@@ -1,0 +1,6 @@
+# Runtime dependencies: KHÔNG có gói ngoài do nhóm thêm (chỉ Python stdlib).
+# Lưu ý: sample code gốc import netifaces; sẽ thay bằng stdlib ở B2.
+#
+# Dev tools (KHÔNG phải runtime, không bắt buộc):
+# pytest
+# ruff

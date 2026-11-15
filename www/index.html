@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CO3094 Chat</title>
+<link rel="stylesheet" href="/static/css/chat.css">
+</head>
+<body>
+<form id="login-form" hidden>
+  <section class="login-intro">
+    <div class="login-logo">C</div>
+    <div class="login-intro-copy">
+      <p class="login-eyebrow">CO3094 · PEER WORKSPACE</p>
+      <h1>CO3094 Chat</h1>
+      <p class="login-lead">
+        Trao đổi trực tiếp giữa các peer trong mạng nội bộ.
+        Không qua máy chủ trung gian cho chat và tệp.
+      </p>
+      <ul class="login-points">
+        <li>Chat riêng và theo kênh</li>
+        <li>Gửi tệp có kiểm tra SHA-256</li>
+        <li>Kết nối P2P được mã hóa</li>
+      </ul>
+    </div>
+    <p class="login-footnote">StreapRous HTTP · TCP P2P · UDP presence</p>
+  </section>
+
+  <section class="login-panel">
+    <div class="login-panel-head">
+      <h2>Đăng nhập</h2>
+      <p>Nhập tài khoản peer của bạn để tiếp tục.</p>
+    </div>
+
+    <label for="username">Tên đăng nhập</label>
+    <input id="username" autocomplete="username"
+           placeholder="Ví dụ: alice">
+    <label for="password">Mật khẩu</label>
+    <input id="password" type="password" autocomplete="current-password"
+           placeholder="Nhập mật khẩu">
+    <button type="submit">Đăng nhập</button>
+    <p id="login-error" class="error" role="alert"></p>
+    <p class="login-note">Tài khoản demo: alice / bob / carol</p>
+  </section>
+</form>
+
+<main id="chat-view" hidden>
+  <aside id="sidebar">
+    <div class="brand-row">
+      <span class="brand-mark small">C</span>
+      <div class="brand-copy">
+        <strong>CO3094 Chat</strong>
+        <span>Peer workspace</span>
+      </div>
+    </div>
+
+    <div class="sidebar-scroll">
+      <div class="section-kicker">Hội thoại</div>
+      <button id="all-btn" class="nav-item" type="button">Tất cả</button>
+
+      <div class="section-heading">
+        <span>Đang online</span>
+      </div>
+      <ul id="peer-list"></ul>
+
+      <div class="section-heading">
+        <span>Kênh</span>
+      </div>
+      <ul id="channel-list"></ul>
+
+      <form id="channel-form">
+        <label class="sr-only" for="channel-name">Tên kênh mới</label>
+        <input id="channel-name" placeholder="Tên kênh mới">
+        <button type="submit">Tạo</button>
+      </form>
+    </div>
+  </aside>
+
+  <section id="chat-main">
+    <header class="chat-header">
+      <div class="conversation-heading">
+        <span class="conversation-avatar">#</span>
+        <div>
+          <h2 id="conversation-title">Tất cả</h2>
+          <p>Trò chuyện nhóm và trực tiếp</p>
+        </div>
+      </div>
+      <button id="logout-btn" class="ghost-button" type="button">
+        Đăng xuất
+      </button>
+    </header>
+
+    <ol id="message-list" aria-live="polite"></ol>
+
+    <form id="message-form">
+      <label class="sr-only" for="message-input">Nội dung tin nhắn</label>
+      <textarea id="message-input" rows="1"
+                placeholder="Nhập tin nhắn..."></textarea>
+      <button id="send-btn" type="submit">Gửi</button>
+    </form>
+    <p id="message-error" class="error" role="alert"></p>
+  </section>
+
+  <aside id="status-panel">
+    <div class="status-top">
+      <div class="section-kicker">Kết nối</div>
+      <p id="net-status" role="status">Đang kết nối...</p>
+    </div>
+
+    <button id="notify-btn" type="button" hidden>
+      Bật thông báo desktop
+    </button>
+
+    <div id="file-panel">
+      <div class="panel-title">
+        <span class="panel-icon">↑</span>
+        <h3>Gửi tệp</h3>
+      </div>
+      <p class="panel-note">Chọn một peer trước khi gửi.</p>
+      <label class="sr-only" for="file-input">Chọn tệp</label>
+      <input id="file-input" type="file">
+      <button id="file-upload" type="button">Gửi tệp</button>
+      <progress id="file-progress" max="100" value="0"></progress>
+      <p id="file-status"></p>
+    </div>
+
+    <div class="status-note">
+      Tin nhắn và tệp đi trực tiếp giữa các peer.
+    </div>
+  </aside>
+</main>
+<script src="/static/js/chat.js"></script>
+</body>
+</html>
