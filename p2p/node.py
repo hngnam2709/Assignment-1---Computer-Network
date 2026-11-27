@@ -96,7 +96,7 @@ class TrackerClient:
         self.base_url = base_url.rstrip("/")
         self.cookie = None
 
-    def _request(self, method, path, payload=None):
+    def _request(self, method, path, payload=None, timeout=5):
         data = None
         headers = {}
         if payload is not None:
@@ -111,7 +111,7 @@ class TrackerClient:
             headers=headers,
         )
         try:
-            with urllib.request.urlopen(request, timeout=5) as resp:
+            with urllib.request.urlopen(request, timeout=timeout) as resp:
                 raw = resp.read()
                 body = json.loads(raw.decode("utf-8")) if raw else {}
                 return resp.status, body, resp.headers
@@ -188,6 +188,29 @@ class TrackerClient:
         )
         if status != 200:
             raise PeerError("add-list failed", status=502)
+        return body
+
+    def relay(self, text, target=None, channel=None):
+        """Ask the tracker to route one chat message."""
+        payload = {"text": text}
+        if target is not None:
+            payload["target"] = target
+        if channel is not None:
+            payload["channel"] = channel
+        status, body, _ = self._request("POST", "/relay", payload)
+        if status != 200:
+            message = body.get("error", "relay failed")
+            raise PeerError(message, status=status)
+        return body
+
+    def relay_inbox(self, since=0, wait=2):
+        """Long-poll the authenticated user's tracker relay queue."""
+        path = "/relay-inbox?since={}&wait={}".format(since, wait)
+        status, body, _ = self._request(
+            "GET", path, timeout=max(5, wait + 2)
+        )
+        if status != 200:
+            raise PeerError("relay inbox failed", status=status)
         return body
 
     def heartbeat(self):
@@ -368,6 +391,9 @@ class PeerNode:
         self._stop = threading.Event()
         self._cond = threading.Condition(self._lock)
         self._heartbeat_stop = threading.Event()
+        self._relay_stop = threading.Event()
+        self._relay_thread = None
+        self._relay_since = 0
         self._transfers = {}
         self._transfer_lock = threading.Lock()
         self._session_keys = {}
@@ -418,15 +444,18 @@ class PeerNode:
         info = self.tracker.submit_info(
             self.http_port, self.p2p_port
         )
+        self._relay_since = 0
         self.hb_key = info.get("hb_key")
         if self._udp_port_override is not None:
             self.hb_key_udp_port = int(self._udp_port_override)
         else:
             self.hb_key_udp_port = info.get("udp_port")
+        self._start_relay()
         self._start_heartbeat()
 
     def logout(self):
         """Log out, stop heartbeat and close outgoing links."""
+        self._stop_relay()
         if self.presence is not None:
             self.presence.stop(send_bye=True)
             self.presence = None
@@ -728,6 +757,8 @@ class PeerNode:
                     frame.encode_json({
                         "transfer_id": item.transfer_id,
                         "ok": True,
+                        "verified": True,
+                        "sha256": digest,
                     }),
                 )
                 self._record(
@@ -788,7 +819,9 @@ class PeerNode:
             msg_id, sender, data.get("channel"), text, ts,
             "in", to=to,
         )
-        logger.info("[P2P] %s->%s MSG %s", sender, self.username, msg_id)
+        logger.info(
+            "[RELAY] %s->%s MSG %s", sender, self.username, msg_id
+        )
 
     def _record(self, msg_id, sender, channel, text, ts, direction,
                 to=None):
@@ -1130,7 +1163,15 @@ class PeerNode:
                 info = json.loads(payload.decode("utf-8"))
                 if not info.get("ok", False):
                     raise PeerError("receiver nack")
-                return int(info.get("next_chunk", acked + 1))
+                if info.get("transfer_id") != transfer_id:
+                    raise PeerError("bad file ack")
+                next_chunk = int(info.get("next_chunk", -1))
+                if next_chunk != acked + 1:
+                    raise PeerError("bad file ack")
+                item.transferred = min(
+                    len(data), next_chunk * CHUNK_SIZE
+                )
+                return next_chunk
 
             send_batches(send_chunk, read_ack, len(chunks))
             channel.send(
@@ -1146,7 +1187,12 @@ class PeerNode:
             if final.msg_type != frame.MsgType.FILE_ACK:
                 raise PeerError("no final ack")
             info = json.loads(payload.decode("utf-8"))
-            if not info.get("ok", False):
+            if (
+                not info.get("ok", False)
+                or info.get("transfer_id") != transfer_id
+                or info.get("verified") is not True
+                or info.get("sha256") != sha256
+            ):
                 raise PeerError("verify failed")
             item.transferred = len(data)
             item.state = "done"
@@ -1211,79 +1257,39 @@ class PeerNode:
         raise last_error or PeerError("send failed", status=502)
 
     def send_to(self, target, text, channel=None, record=True):
-        """Send one MSG frame to ``target`` and return (id, ts)."""
+        """Send one private chat through the authenticated tracker."""
         self._validate_text(text)
         if target == self.username:
             raise PeerError("cannot send to self", status=400)
-        msg_id = uuid.uuid4().hex
-        ts = int(time.time())
-        payload = frame.encode_json({
-            "id": msg_id,
-            "sender": self.username,
-            "to": target,
-            "channel": channel,
-            "text": text,
-            "ts": ts,
-        })
-        self._send_payload(target, frame.MsgType.MSG, payload)
+        result = self.tracker.relay(
+            text, target=target, channel=channel
+        )
+        msg_id = result["msg_id"]
+        ts = result["ts"]
         if record:
             self._record(
                 msg_id, self.username, channel, text, ts,
                 "out", to=target,
             )
-        logger.info("[P2P] %s->%s MSG %s", self.username, target, msg_id)
+        logger.info(
+            "[RELAY] %s->%s MSG %s", self.username, target, msg_id
+        )
         return msg_id, ts
 
     def broadcast(self, text, channel=None):
-        """Send one MSG to every selected recipient."""
+        """Send one network or channel broadcast through the tracker."""
         self._validate_text(text)
-        try:
-            if channel is None:
-                peers = self.tracker.get_list()
-                channels = []
-            else:
-                peers = []
-                channels = self.tracker.get_channels()
-        except PeerError as exc:
-            raise PeerError(str(exc), status=exc.status)
-        recipients = select_recipients(
-            peers, channels, self.username, channel
-        )
-        msg_id = uuid.uuid4().hex
-        ts = int(time.time())
-        payload = frame.encode_json({
-            "id": msg_id,
-            "sender": self.username,
-            "to": None,
-            "channel": channel,
-            "text": text,
-            "ts": ts,
-        })
-        delivered = []
-        failed = []
-        for target in recipients:
-            try:
-                self._send_payload(
-                    target, frame.MsgType.MSG, payload
-                )
-                delivered.append(target)
-                logger.info(
-                    "[P2P] %s->%s MSG %s",
-                    self.username, target, msg_id,
-                )
-            except (PeerError, OSError, frame.FrameError) as exc:
-                failed.append(
-                    {"peer": target, "error": str(exc)}
-                )
+        result = self.tracker.relay(text, channel=channel)
+        msg_id = result["msg_id"]
+        ts = result["ts"]
         self._record(
             msg_id, self.username, channel, text, ts, "out"
         )
-        return {
-            "ok": True,
-            "msg_id": msg_id,
-            "delivered": delivered,
-            "failed": failed,
-        }
+        logger.info(
+            "[RELAY] %s broadcast MSG %s to %s recipients",
+            self.username, msg_id, len(result.get("delivered", [])),
+        )
+        return result
 
     def _snapshot_locked(self, last_seq):
         messages = [
@@ -1339,6 +1345,41 @@ class PeerNode:
         )
         self._heartbeat_thread.start()
 
+    def _start_relay(self):
+        """Start the tracker long-poll consumer for incoming chat."""
+        if self._relay_thread is not None and self._relay_thread.is_alive():
+            return
+        self._relay_stop.clear()
+        self._relay_thread = threading.Thread(
+            target=self._relay_loop, daemon=True
+        )
+        self._relay_thread.start()
+
+    def _stop_relay(self):
+        self._relay_stop.set()
+        thread = self._relay_thread
+        if (thread is not None and thread.is_alive()
+                and thread is not threading.current_thread()):
+            thread.join(timeout=3)
+
+    def _relay_loop(self):
+        while not self._relay_stop.is_set() and not self._stop.is_set():
+            try:
+                result = self.tracker.relay_inbox(
+                    self._relay_since, wait=2
+                )
+                last_seq = int(
+                    result.get("last_seq", self._relay_since)
+                )
+                if last_seq < self._relay_since:
+                    self._relay_since = 0
+                    continue
+                for message in result.get("messages", []):
+                    self._receive_message(message)
+                self._relay_since = last_seq
+            except (PeerError, TypeError, ValueError):
+                self._relay_stop.wait(0.25)
+
     def _heartbeat_loop(self):
         interval = min(self.heartbeat_interval, HB_INTERVAL)
         while not self._heartbeat_stop.wait(interval):
@@ -1354,6 +1395,7 @@ class PeerNode:
             self.presence = None
         self._stop.set()
         self._heartbeat_stop.set()
+        self._stop_relay()
         with self._cond:
             self._cond.notify_all()
         if self._listener is not None:

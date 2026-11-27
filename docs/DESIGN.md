@@ -1,6 +1,6 @@
 # DESIGN — Thiết kế kiến trúc (Giai đoạn 1, bản duyệt v3 — TCP)
 
-> Tài liệu thiết kế cho đề CO3094 (HTTP server + chat P2P), chấm theo thang 10 bước của
+> Tài liệu thiết kế cho đề CO3094 (HTTP server + chat relay), chấm theo thang 10 bước của
 > Assignment 1.
 >
 > **Thay đổi lớn ở v3:** bỏ hoàn toàn lớp tin cậy tự viết trên UDP; P2P chạy trên **TCP**
@@ -25,7 +25,7 @@ flowchart LR
     end
 
     subgraph Tracker["Tracker (start_tracker.py) — 1 bản duy nhất"]
-        T["Đăng ký peer · Auth<br/>bảng peer (thành viên)<br/>dẫn xuất session key"]
+        T["Đăng ký peer · Auth<br/>relay queue + channel<br/>dẫn xuất file session key"]
     end
 
     subgraph PeerA["Peer daemon A (StreapRous)"]
@@ -40,9 +40,9 @@ flowchart LR
 
     UI -- "HTTP (fetch/long-poll)" --> PA_UI
     UI -- "HTTP" --> PB_UI
-    PA_UI -- "REST điều khiển" --> P --> T
-    PB_UI -- "REST điều khiển" --> P --> T
-    PA_P2P <-- "TCP + frame (AEAD)" --> PB_P2P
+    PA_UI -- "HTTP chat relay" --> T
+    PB_UI -- "long-poll relay" --> T
+    PA_P2P <-- "TCP file + frame (AEAD)" --> PB_P2P
 ```
 
 ### Ba lớp tách bạch (yêu cầu của rubric)
@@ -78,15 +78,13 @@ Mọi giao tiếp socket P2P nằm trong `p2p/`; UI chỉ nói chuyện với ba
 
 1. **Kênh điều khiển (control plane) — HTTP qua StreapRous (TCP).**
    - Trình duyệt ↔ peer daemon: REST + tải UI + upload file.
-   - Peer daemon ↔ tracker: đăng ký, lấy danh sách, lấy session key.
+   - Peer daemon ↔ tracker: đăng ký, relay/long-poll chat, lấy danh sách và session key file.
    - Proxy ở giữa: định tuyến theo `Host` + round-robin — **chỉ cho backend stateless**.
 
-2. **Kênh dữ liệu (data plane) — P2P qua TCP + frame tự định nghĩa.**
-   - Peer ↔ peer: tin chat, chunk file, mã hóa AEAD từng frame.
-   - **Không đi qua tracker** trong phiên live; tracker chỉ giới thiệu (signaling) + cấp khóa.
-   - **Hai loại kết nối TCP tách biệt**:
-     - *Kết nối chat* (1 kết nối bền mỗi cặp peer) — luôn mở, độ trễ thấp.
-     - *Kết nối file* (mỗi lần gửi 1 file mở kết nối mới) — để file lớn **không chặn** chat.
+2. **Kênh dữ liệu file — P2P qua TCP + frame tự định nghĩa.**
+   - Peer ↔ peer: chunk file, ACK và kiểm SHA-256; frame được bảo vệ bằng AEAD hiện có.
+   - Chat không dùng kết nối này: tracker nhận plaintext, định tuyến direct/all/channel và
+     peer nhận long-poll. Mỗi file mở một kết nối TCP riêng nên không chặn chat relay.
 
 ---
 
@@ -100,21 +98,20 @@ Mọi giao tiếp socket P2P nằm trong `p2p/`; UI chỉ nói chuyện với ba
   round-robin. Round-robin chỉ demo trên backend stateless (trang tĩnh).
 
 ### Tracker (`start_tracker.py` — một StreapRous webapp)
-- Bảng peer: `{username: {ip, http_port, p2p_port, status, last_seen}}` — **chỉ thành viên,
-  không lưu nội dung tin nhắn**.
+- Bảng peer: `{username: {ip, http_port, p2p_port, status, last_seen}}`.
 - Bảng kênh: `{channel: {members: set}}`.
+- Hàng đợi relay có giới hạn theo user; nội dung chỉ ở RAM, không ghi log/đĩa.
 - Xác thực peer, cấp **session cookie** (RFC 6265) và **dẫn xuất session key P2P** bằng
   HMAC-SHA256 từ `master_secret`.
-- API: `/login`, `/submit-info`, `/add-list`, `/get-list`, `/session-key`,
-  `/get-channels`, `/logout`, `/heartbeat`, `/whoami-basic`, `/ping`.
+- API thêm `/relay` và `/relay-inbox`; sender luôn lấy từ session cookie.
 
 ### Peer daemon (`start_peer.py` — StreapRous webapp + P2P engine)
 - Phục vụ UI tĩnh (`www/`, `static/`).
 - REST cho trình duyệt: `/login`, `/logout`, `/connect-peer`, `/send-peer`,
   `/broadcast-peer`, `/upload`, `/download`, `/file-status`, `/channels`, `/whoami`,
   `/peers`, `/inbox` (long-poll), `/ping`.
-- **P2P engine**: TCP blocking + thread-per-connection; mỗi outgoing có reader và PING
-  thread, mỗi incoming có một handler thread. Xem 1.7.
+- **P2P engine**: TCP blocking + thread-per-connection cho file; chat nhận bằng một thread
+  long-poll tracker. Xem 1.7.
 
 ---
 
@@ -137,13 +134,15 @@ Tài khoản lấy từ `db/users.json` (mật khẩu băm + salt).
 | POST | `/session-key` | `{peer}` | `{key}` | 401, 404 |
 | GET | `/get-channels` | — | `{channels: [...]}` | 401 |
 | POST | `/add-list` | `{type: "channel", name}` | `{ok, members}` | 401, 400 |
+| POST | `/relay` | `{target?, channel?, text}` | `{msg_id, ts, delivered}` | 400, 401, 403, 404 |
+| GET | `/relay-inbox?since=&wait=` | — | `{messages, last_seq}` | 400, 401 |
 | POST | `/heartbeat` | — | `{ok: true}` | 401 |
 | POST | `/logout` | — | `{ok: true}` | 401 |
 | GET | `/whoami-basic` | — | `{username}` | 401 |
 | GET | `/ping` | — | `{ok: true}` | — |
 
 > `/submit-info` nhận cả `http_port` và `p2p_port`; IP lấy từ địa chỉ nguồn.
-> Tracker chỉ giữ thành viên kênh, không lưu nội dung tin nhắn.
+> Tracker giữ queue chat giới hạn trong RAM để relay; không ghi nội dung vào log hay đĩa.
 
 ### API của peer (trình duyệt ↔ peer)
 
@@ -167,8 +166,8 @@ Tài khoản lấy từ `db/users.json` (mật khẩu băm + salt).
 - Peer nhận JSON, mở **kết nối TCP riêng** tới `p2p_port` đích, gửi `FILE_META` + chunk 64KB.
 - Peer đích ghi `.part`, kiểm sha256, đổi tên; browser poll `/file-status` rồi `/download`.
 
-**Signaling:** tracker không push khóa. `K_AB = HMAC-SHA256(master, "STRP-K|" + sorted(A,B))`;
-A lấy qua `/session-key`, B lấy khi nhận `HELLO` rồi gọi `/session-key`.
+**Signaling file:** tracker không push khóa. `K_AB = HMAC-SHA256(master, "STRP-K|" +
+sorted(A,B))`; A lấy qua `/session-key`, B lấy khi nhận `HELLO` của kết nối file.
 
 ---
 
@@ -229,7 +228,7 @@ riêng thì **chốt dùng socket chuẩn** và ghi lý do vào báo cáo (mục
 - `FILE_DONE` kết thúc; bên nhận kiểm sha256:
   - khớp → `FILE_ACK {ok:true}`;
   - lệch → xóa `.part`, `ERROR {code: 0x06}`, yêu cầu gửi lại.
-- Vì mỗi file một kết nối, chat trên kết nối chat **không bị chặn** (không HoL cross-file).
+- Vì mỗi file một kết nối và chat dùng HTTP relay, file **không chặn** luồng chat.
 
 > **Ghi chú bắt buộc trong báo cáo:** *"reliability do TCP đảm nhiệm; ứng dụng bổ sung framing,
 > chunking, toàn vẹn sha256."*
@@ -277,7 +276,7 @@ CONNECTING --TCP connected--> HELLO_SENT --HELLO_ACK hợp lệ--> ESTABLISHED
                               ESTABLISHED --BYE / lỗi mạng--> CLOSED
 ```
 
-- Kết nối chat: 1 kết nối bền mỗi cặp peer.
+- Chat: không có kết nối P2P; peer long-poll queue tracker.
 - Kết nối file: mở mới cho mỗi lần gửi, đóng sau `FILE_DONE`/`FILE_ACK`.
 
 ### Trạng thái truyền file
@@ -354,14 +353,14 @@ Vì đề cấm thư viện ngoài và stdlib **không có AES**, dùng **encryp
 
 | Đe dọa | Chặn bằng |
 |---|---|
-| Nghe lén | AEAD từng frame (confidentiality) |
+| Nghe lén file P2P | AEAD từng frame (confidentiality) |
 | Giả mạo/sửa frame (kể cả type/length) | tag AEAD với AAD = frame header |
 | Phát lại frame cũ | counter tăng đơn điệu + `last_counter` |
 | Đoán mật khẩu | băm + salt |
 
 | Giới hạn (công khai) | Giải thích |
 |---|---|
-| Kênh điều khiển HTTP plaintext | rubric B8 nhắm payload P2P; cookie `HttpOnly` + session id ngẫu nhiên |
+| Chat relay HTTP plaintext | tracker thấy nội dung để định tuyến; chưa có TLS/E2EE |
 | Tracker biết master → biết mọi K_AB | giả định thiết kế (tracker là trust anchor) |
 
 ---
@@ -370,10 +369,10 @@ Vì đề cấm thư viện ngoài và stdlib **không có AES**, dùng **encryp
 
 **P2P engine: TCP blocking + thread-per-connection** (đáp ứng đồng thời thực tế):
 
-- Một listener thread `accept()` kết nối chat; mỗi incoming có một handler thread.
+- Một listener thread `accept()` kết nối file; mỗi incoming có một handler thread.
 - Mỗi outgoing `PeerConnection` có reader thread và PING thread; send-lock bảo vệ
   encrypt + `sendall`.
-- File dùng kết nối TCP riêng và thread gửi riêng, nên không chặn chat.
+- File dùng kết nối TCP riêng và thread gửi riêng; chat dùng long-poll tracker độc lập.
 - Timeout/heartbeat dùng `threading.Event` + `socket.settimeout`, không dùng selectors.
 - `.part` được dọn lúc khởi động và khi kết nối nhận đóng giữa chừng.
 
@@ -468,7 +467,7 @@ CO3094_streaprous/
 ## 1.11 Lộ trình
 
 Xem `docs/ROADMAP.md` — 10 bước ưu tiên **đường chạy được sớm**:
-login cookie → tracker → chat P2P → UI → proxy → file → resilience → mã hóa → test/báo cáo.
+login cookie → tracker relay → UI → proxy → file P2P → resilience → mã hóa → test/báo cáo.
 
 ---
 

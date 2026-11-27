@@ -51,16 +51,6 @@ from .response import *
 from .httpadapter import HttpAdapter
 from .dictionary import CaseInsensitiveDict
 
-# Import streaprous raw connection
-from streaprous_socket.streaprous_raw_connection import (
-    create_raw_socket,
-    accept,
-    run_conn_recv,
-    run_conn_send,
-    close_connection,
-    DEFAULT_INTERFACE_NAME
-)
-
 import selectors
 sel = selectors.DefaultSelector()
 
@@ -198,6 +188,10 @@ def run_backend(ip, port, routes, interface=None):
 
     # Process socket object using streaprous_raw_connection
     try:
+        from streaprous_socket.streaprous_raw_connection import (
+            accept as raw_accept,
+            create_raw_socket,
+        )
         # Create raw socket
         server = create_raw_socket()
         
@@ -213,7 +207,7 @@ def run_backend(ip, port, routes, interface=None):
         # Main accept loop using streaprous raw connection
         while True:
             # Accept connection using raw socket handshake
-            conn_info = accept(server, ip, port, interface)
+            conn_info = raw_accept(server, ip, port, interface)
             
             if conn_info is None:
                 continue

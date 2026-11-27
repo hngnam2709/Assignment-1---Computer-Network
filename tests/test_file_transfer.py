@@ -284,6 +284,44 @@ class FileTransferTest(unittest.TestCase):
             sha256_bytes(payload), sha256_bytes(data)
         )
 
+    def test_sender_progress_advances_on_chunk_ack(self):
+        data = b"p" * (2 * 1024 * 1024 + 17)
+        ack_seen = threading.Event()
+        release = threading.Event()
+
+        def observed_batches(send_chunk, read_ack, total, window=8):
+            def observed_ack(acked):
+                next_chunk = read_ack(acked)
+                if acked == 0:
+                    ack_seen.set()
+                    release.wait(5)
+                return next_chunk
+
+            return send_batches(
+                send_chunk, observed_ack, total, window=window
+            )
+
+        try:
+            with mock.patch(
+                "p2p.node.send_batches", side_effect=observed_batches
+            ):
+                status, _, body = self.upload(
+                    "alice", "bob", "progress.bin", data
+                )
+                self.assertEqual(status, 200)
+                transfer_id = json.loads(body)["transfer_id"]
+                self.assertTrue(ack_seen.wait(5))
+                info = self.status("alice", transfer_id)
+                self.assertEqual(info["state"], "sending")
+                self.assertGreater(info["progress_pct"], 0.0)
+                self.assertLess(info["progress_pct"], 100.0)
+                release.set()
+                final = self.wait_status("alice", transfer_id)
+                self.assertEqual(final["state"], "done")
+                self.assertEqual(final["progress_pct"], 100.0)
+        finally:
+            release.set()
+
     def test_no_hol(self):
         data = b"y" * (8 * 1024 * 1024)
         status, _, body = self.upload(

@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+from urllib.parse import parse_qs
 
 from core.auth import (
     SessionStore,
@@ -27,6 +28,7 @@ SESSIONS = SessionStore(
 )
 STATE = TrackerState(peer_ttl=int(os.environ.get("PEER_TTL", "15")))
 PRESENCE = None
+MAX_TEXT = 4000
 
 
 def _json_body(body):
@@ -161,6 +163,57 @@ def add_list(headers=None, body=""):
         return (400, {"error": "invalid channel"}, None)
     members = STATE.add_channel(name, user)
     return (200, {"channel": name, "members": members}, None)
+
+
+@app.route("/relay", methods=["POST"])
+def relay(headers=None, body=""):
+    """Route authenticated chat through the tracker."""
+    user, _ = _current_user(headers)
+    if user is None:
+        return _unauthorized()
+    data = _json_body(body)
+    if data is None:
+        return (400, {"error": "invalid json"}, None)
+    text = data.get("text")
+    target = data.get("target")
+    channel = data.get("channel")
+    if not isinstance(text, str) or not text:
+        return (400, {"error": "invalid text"}, None)
+    if len(text) > MAX_TEXT:
+        return (400, {"error": "text too long"}, None)
+    if target is not None and not isinstance(target, str):
+        return (400, {"error": "invalid target"}, None)
+    if channel is not None and not isinstance(channel, str):
+        return (400, {"error": "invalid channel"}, None)
+    if target is not None and channel is not None:
+        return (400, {"error": "ambiguous recipient"}, None)
+    if target == user:
+        return (400, {"error": "cannot send to self"}, None)
+    result = STATE.relay_message(
+        user, text, target=target, channel=channel
+    )
+    if result.get("error") == "target_offline":
+        return (404, {"error": "target not online"}, None)
+    if result.get("error") == "not_channel_member":
+        return (403, {"error": "not a channel member"}, None)
+    return (200, result, None)
+
+
+@app.route("/relay-inbox", methods=["GET"])
+def relay_inbox(headers=None, body=""):
+    """Long-poll messages queued for the authenticated session user."""
+    user, _ = _current_user(headers)
+    if user is None:
+        return _unauthorized()
+    query = parse_qs((headers or {}).get("x-query", ""))
+    try:
+        since = int(query.get("since", ["0"])[0])
+        wait = int(query.get("wait", ["0"])[0])
+    except (TypeError, ValueError):
+        return (400, {"error": "invalid query"}, None)
+    if since < 0 or wait < 0 or wait > 25:
+        return (400, {"error": "invalid query"}, None)
+    return (200, STATE.relay_inbox(user, since, wait), None)
 
 
 @app.route("/heartbeat", methods=["POST"])

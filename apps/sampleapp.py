@@ -40,7 +40,7 @@ def login(headers="guest", body="anonymous"):
     :param headers (str): The request headers or user identifier.
     :param body (str): The request body or login payload.
     """
-    print("[SampleApp] Logging in {} to {}".format(headers, body))
+    print("[SampleApp] login request")
     data = {"message": "Welcome to the RESTful TCP WebApp"}
 
     # Convert to JSON string
@@ -49,7 +49,7 @@ def login(headers="guest", body="anonymous"):
 
 @app.route("/echo", methods=["POST"])
 def echo(headers="guest", body="anonymous"):
-    print("[SampleApp] received body {}".format(body))
+    print("[SampleApp] echo request")
 
     try:
         message = json.loads(body)
@@ -75,7 +75,7 @@ async def hello(headers, body):
     :param headers (str): The request headers or user identifier.
     :param body (str): The request body or message payload.
     """
-    print("[SampleApp] ['PUT'] **ASYNC** Hello in {} to {}".format(headers, body))
+    print("[SampleApp] async PUT request")
     data =  {"id": 1, "name": "Alice", "email": "alice@example.com"}
 
     # Convert to JSON string

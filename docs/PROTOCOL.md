@@ -1,4 +1,4 @@
-# PROTOCOL — Giao thức P2P trên TCP (framing + file + bảo mật)
+# PROTOCOL — Chat relay HTTP và truyền tệp P2P trên TCP
 
 > Nguồn chân lý cho định dạng frame giữa hai peer. Mọi số nguyên nhiều byte dùng
 > **network byte order (big-endian)**.
@@ -14,7 +14,8 @@
 |---|---|---|
 | Ứng dụng | HTTP/1.1 (StreapRous) | Tracker, UI, REST, upload/download |
 | Vận chuyển | **TCP** | Tin cậy, đúng thứ tự, flow/congestion control |
-| Phiên P2P | **Frame tự định nghĩa** (tài liệu này) | Chat, file, heartbeat, mã hóa từng frame |
+| Chat relay | HTTP JSON | Tracker định tuyến, peer nhận bằng long-poll |
+| Phiên P2P | **Frame tự định nghĩa** (tài liệu này) | Truyền tệp, keepalive, mã hóa từng frame |
 
 ---
 
@@ -58,7 +59,7 @@ type, payload = body[0], body[1:]
 |---:|---|---|---|
 | `0x01` | `HELLO` | client → server | JSON `{v:2, username:A, nonce:32 hex}` |
 | `0x02` | `HELLO_ACK` | server → client | JSON `{v:2, username:B, nonce:32 hex, proof:64 hex}` |
-| `0x10` | `MSG` | hai chiều | JSON `{id, sender, to, channel, text, ts}` |
+| `0x10` | `MSG` | tương thích test cũ | Không dùng trong luồng chat của UI |
 | `0x11` | `FILE_META` | gửi → nhận | JSON `{transfer_id, filename, size, sha256, chunk_size, chunks}` |
 | `0x12` | `FILE_CHUNK` | gửi → nhận | nhị phân `[4B chunk_index][bytes]` |
 | `0x13` | `FILE_ACK` | nhận → gửi | JSON `{transfer_id, next_chunk, received, ok}` |
@@ -71,8 +72,8 @@ type, payload = body[0], body[1:]
 - `HELLO`/`HELLO_ACK` là **preface plaintext** nhưng `HELLO_ACK` có `proof` xác thực
   responder; mọi frame **sau** `HELLO_ACK` đều được mã hóa (mục 6).
 - `v` khác `2` bị từ chối (`bad_version`), chống hạ cấp về giao thức cũ.
-- **MSG.to:** direct → `to = <username>`; broadcast (kênh hoặc all) → `to = null`.
-  Bên nhận **bỏ** tin nếu `to` khác `null` và khác username của mình.
+- Chat sản phẩm không gửi `MSG` P2P; tracker tạo `id`, gắn `sender` từ cookie đã xác thực
+  và đưa cùng một bản tin vào đúng một hàng đợi của mỗi người nhận.
 - **Decoder hỏng thì đóng kết nối:** khi gặp `length < 1`, `length > MAX_FRAME` hoặc type lạ,
   decoder chuyển sang trạng thái hỏng; mọi lần `feed` sau đều ném lỗi và tầng trên **đóng kết
   nối** (không bỏ qua rồi đọc tiếp, vì ranh giới frame đã mất).
@@ -97,7 +98,7 @@ CONNECTING --(TCP connect)--> HELLO --(HELLO_ACK hợp lệ)--> READY
 ```
 
 - `HELLO` = đang trao đổi preface xác thực (2 frame).
-- `READY` = đã xác thực, có khóa phiên; chat/file chạy ở đây.
+- `READY` = đã xác thực, có khóa phiên; truyền tệp và keepalive chạy ở đây.
 - `CLOSING` = đã gửi/nhận `BYE`, chờ đóng socket.
 
 ### 4.1 Preface xác thực (2 frame, phiên bản 2)
@@ -127,17 +128,18 @@ CONNECTING --(TCP connect)--> HELLO --(HELLO_ACK hợp lệ)--> READY
 - Sau preface: sinh `k_enc_*`, `k_mac_*`, `salt_*` cho từng hướng (mục 5) và bật mã hóa.
 - `HELLO`/`HELLO_ACK` không bao giờ được gửi lại sau `READY`; nếu nhận → `bad_frame`, đóng.
 
-### 4.2 Chat (kết nối bền)
+### 4.2 Chat relay qua tracker
 
 ```
-C -- MSG {msg_id, from, channel, text, ts} --> S
-C <-- MSG {msg_id, ...} ---------------------- S
-C <-- PING --> S (S trả PONG, payload echo)
-C -- BYE {reason} --> S
+Peer A -- POST /relay {target?|channel?, text} --> Tracker
+Tracker -- xác định sender từ cookie; chọn recipient --> queue[user]
+Peer B -- GET /relay-inbox?since=&wait= --> Tracker
+Peer B -- ghi vào inbox cục bộ --> Browser long-poll /inbox
 ```
 
-- Một kết nối chat **bền** cho mỗi cặp peer, dùng chung cho mọi kênh.
-- Tin nhắn là frame `MSG` độc lập; TCP bảo đảm đúng thứ tự.
+- Tin riêng chỉ vào hàng đợi của `target`; tin kênh chỉ vào hàng đợi thành viên khác sender;
+  broadcast toàn mạng vào mỗi peer online khác sender đúng một lần.
+- Tracker không tin trường `sender` trong body và không ghi `text` vào log.
 
 ### 4.3 File (kết nối riêng cho mỗi lần gửi)
 
@@ -156,17 +158,19 @@ Sender                                          Receiver
   |  FILE_DONE {transfer_id}                       |
   |----------------------------------------------->|
   |                                               |  kiểm sha256
-  |  FILE_ACK {transfer_id, ok:true}               |
+  |  FILE_ACK {transfer_id, ok:true, verified:true, sha256} |
   |<-----------------------------------------------|
 ```
 
-- Mỗi file mở **kết nối TCP riêng** (HELLO/HELLO_ACK), không dùng kết nối chat.
+- Mỗi file mở **kết nối TCP riêng** (HELLO/HELLO_ACK); chat không dùng P2P.
 - `chunk_size = 65536`; `chunks = ceil(size / chunk_size)`.
 - Mỗi `FILE_CHUNK` có `chunk_index` 0..N-1; `FILE_ACK {transfer_id, next_chunk, ok}`
   gửi **mỗi chunk**. Cửa sổ gửi tối đa **8 chunk chưa ACK** (flow control tầng ứng dụng).
+- Sender chỉ tăng `transferred` sau ACK hợp lệ, theo số byte của các chunk đã xác nhận.
 - `FILE_DONE` → bên nhận kiểm sha256 toàn file:
-  - khớp → `FILE_ACK {ok:true}`;
+  - khớp → `FILE_ACK {ok:true, verified:true, sha256:<digest>}`;
   - lệch → xóa `.part`, `ERROR {code:"checksum"}`, đóng.
+- Sender chỉ chuyển `done` khi ACK cuối có đúng `transfer_id`, `verified:true` và digest khớp.
 - Nhận xong ghi system message `[file] <filename>` với `id = transfer_id` để UI tạo link
   `/download?id=`.
 
@@ -257,7 +261,9 @@ tag = HMAC-SHA256(k_mac, aad || nonce || ciphertext)[:16]
 
 - Đây là **AEAD giáo dục** do ràng buộc chỉ dùng thư viện chuẩn; thực tế dùng
   AES-GCM/ChaCha20-Poly1305. Không có forward secrecy, không rekey, không PKI.
-- Kênh HTTP (browser↔peer, peer↔tracker) vẫn plaintext; tracker biết `K_AB` vì giữ master.
+- Kênh HTTP (browser↔peer, peer↔tracker) vẫn plaintext. Vì chat đi qua tracker nên nội dung
+  chat **không được mã hóa đầu-cuối** và tracker phải thấy plaintext để định tuyến. AEAD hiện
+  tại chỉ bảo vệ frame truyền tệp/keepalive trên TCP P2P; tracker biết `K_AB` vì giữ master.
   Đây là các **giới hạn** đã ghi trong `DECISIONS.md`.
 
 ---
@@ -284,7 +290,7 @@ tag = HMAC-SHA256(k_mac, aad || nonce || ciphertext)[:16]
 - Presence chính qua UDP 8.1 (`hb` mỗi 5 s, `bye`); peer offline khi quá
   `PEER_TTL = 15 s`. `POST /heartbeat` HTTP giữ làm dự phòng khi UDP không khả dụng.
 - P2P `PING` mỗi `PING_INTERVAL = 20 s`, chờ `PONG` tối đa `PING_TIMEOUT = 30 s`;
-  `PING`/`PONG` đi qua `SecureChannel` và cùng send-lock với chat/file. Quá hạn → đóng
+  `PING`/`PONG` đi qua `SecureChannel` và cùng send-lock với file. Quá hạn → đóng
   kết nối; lần gửi sau mở handshake v2 mới (nonce mới, khóa phiên mới, counter = 0).
 - Handshake/frame lỗi: xóa `K_AB` cache của peer, lấy lại từ tracker **đúng một lần**, thử
   lại; vẫn lỗi → `502`. Không tái dùng `SecureChannel` cũ sau lỗi.
@@ -296,7 +302,8 @@ tag = HMAC-SHA256(k_mac, aad || nonce || ciphertext)[:16]
 
 ## 8.1 UDP presence (heartbeat + discovery)
 
-> Chỉ dùng cho **hiện diện** (B8); chat/file vẫn đi TCP. Datagram JSON UTF-8 **≤ 512 byte**:
+> Chỉ dùng cho **hiện diện** (B8); chat đi HTTP relay, file đi TCP P2P. Datagram JSON
+> UTF-8 **≤ 512 byte**:
 > `{"v":1,"t":"hb"|"bye"|"discover"|"discover_reply","user","seq","ts","mac"}`.
 
 | `t` | Hướng | Ý nghĩa |
@@ -354,7 +361,8 @@ Gửi lại **cùng plaintext** trên cùng kênh cho frame thứ hai (counter =
 ```
 
 - Ví dụ sinh bằng `p2p/secure.py` với key/nonce giả lập; **không dùng khóa này trong chạy thật**.
-- `scripts/sniff_demo.py` bắt byte trên dây giữa 2 peer và in frame mã hóa để đối chiếu.
+- `scripts/sniff_demo.py` gửi PING có marker qua kênh P2P và chứng minh byte bắt được không
+  chứa plaintext; demo này kiểm phạm vi file/keepalive, không tuyên bố E2EE cho chat relay.
 
 ---
 
@@ -368,7 +376,7 @@ Gửi lại **cùng plaintext** trên cùng kênh cho frame thứ hai (counter =
 5. Tính `prk`, `k_enc_*`, `k_mac_*`, `salt_*` cho `ab`/`ba`; khóa hai hướng khác nhau.
 6. Mỗi hướng có counter; **send-lock** quanh counter + mã hóa + `sendall`; kiểm tag
    **trước** khi tăng counter/giải mã.
-7. Chat: frame `MSG` trên kết nối bền, tất cả sau `READY` đều mã hóa.
+7. Chat: HTTP relay tại tracker; sender từ cookie, receiver long-poll; không log plaintext.
 8. File: kết nối mới + preface, `FILE_META` → `FILE_CHUNK` 64KB → `FILE_DONE`; ACK/ERROR
    cũng mã hóa; kiểm sha256.
 9. `PING`/`PONG` mã hóa; replay/sửa gói/plaintext sau `READY` → đóng kết nối.

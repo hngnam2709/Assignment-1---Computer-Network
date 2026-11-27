@@ -17,6 +17,7 @@ if ROOT not in sys.path:
 
 from apps.peer import create_peer_app
 from core import auth
+from p2p import frame
 from p2p.node import PeerNode
 
 NAMES = ("alice", "bob")
@@ -199,19 +200,9 @@ def main():
         nodes["bob"].tracker.submit_info(
             nodes["bob"].http_port, relay.port
         )
-        nodes["alice"].connect("bob")
-        nodes["alice"].send_to("bob", MARKER)
-        deadline = time.time() + 5
-        while time.time() < deadline:
-            messages = nodes["bob"].inbox()["messages"]
-            if any(
-                message["text"] == MARKER
-                for message in messages
-            ):
-                break
-            time.sleep(0.02)
-        else:
-            raise RuntimeError("bob did not receive the message")
+        connection = nodes["alice"].connect("bob")
+        connection.send(frame.MsgType.PING, MARKER.encode("ascii"))
+        time.sleep(0.2)
         raw = relay.snapshot()
         frames = frames_from(raw)
         encrypted = [

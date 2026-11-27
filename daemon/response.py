@@ -280,7 +280,7 @@ class Response():
 
         :rtype bytes: complete HTTP response using prepared headers and content.
         """
-        print("[Response] Start build response with req {}".format(request))
+        print("[Response] build static response")
 
         path = request.path
 
@@ -297,7 +297,7 @@ class Response():
         elif mime_type == 'application/json' or mime_type == 'application/octet-stream':
             base_dir = self.prepare_content_type(mime_type = 'application/json')
             envelop_content = ""
-        elif mime_type == 'text/javascript':
+        elif mime_type in ('text/javascript', 'application/javascript'):
             base_dir = self.prepare_content_type(
                 mime_type='text/javascript')
 

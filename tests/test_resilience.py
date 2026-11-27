@@ -392,9 +392,10 @@ class ResilienceIntegrationTest(unittest.TestCase):
         old = self.alice.connect("bob")
         old.sock.close()
         time.sleep(0.1)
+        replacement = self.alice._ensure_connection("bob")
+        self.assertIsNot(replacement, old)
         self.alice.send_to("bob", "after-kill")
         self.wait_text("bob", "after-kill")
-        self.assertIsNot(self.alice._outgoing.get("bob"), old)
 
     def test_interrupted_encrypted_file_cleans_part(self):
         transfer_id = "b8-interrupted-file"
@@ -464,5 +465,6 @@ class ResilienceIntegrationTest(unittest.TestCase):
             node.tracker.submit_info(
                 node.http_port, node.p2p_port
             )
+        self.alice.connect("bob")
         self.alice.send_to("bob", "after-restart")
         self.wait_text("bob", "after-restart")

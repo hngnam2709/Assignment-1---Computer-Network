@@ -409,16 +409,15 @@ def _run(n, port_base):
             log_handle.flush()
             with open(tracker_log, encoding="utf-8") as handle:
                 tracker_text = handle.read()
-            tracker_list = _request(
-                tracker_port, "GET", "/get-list",
-                cookie=tracker_cookie,
-            )[2].decode("utf-8", errors="replace")
             for marker in list(broadcast.values()) + list(unicast):
-                if marker in tracker_text or marker in tracker_list:
+                if marker in tracker_text:
                     raise RuntimeError(
-                        "tracker leaked marker " + marker
+                        "tracker logged chat content " + marker
                     )
-            timings.append(("tracker no-leak", time.monotonic() - step))
+            timings.append((
+                "relay recipients + redacted log",
+                time.monotonic() - step,
+            ))
 
             step = time.monotonic()
             victim = peers[-1]
@@ -435,13 +434,26 @@ def _run(n, port_base):
                 },
                 PEER_TTL + 5, "peer offline after kill",
             )
-            status, _, _ = _request(
+            wait_until(
+                lambda: peers[1]["name"] in {
+                    item["username"] for item in json.loads(
+                        _request(
+                            tracker_port, "GET", "/get-list",
+                            cookie=tracker_cookie,
+                        )[2]
+                    )["peers"]
+                },
+                7, "surviving peer heartbeat",
+            )
+            status, _, body = _request(
                 peers[0]["http"], "POST", "/send-peer",
                 {"target": peers[1]["name"], "text": "alive-check"},
                 peers[0]["cookie"],
             )
             if status != 200:
-                raise RuntimeError("surviving peer failed")
+                raise RuntimeError(
+                    "surviving peer failed: {} {}".format(status, body)
+                )
             timings.append(("kill+offline", time.monotonic() - step))
 
             step = time.monotonic()

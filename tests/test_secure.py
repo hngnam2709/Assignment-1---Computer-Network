@@ -10,7 +10,6 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest import mock
 import urllib.error
 import urllib.request
 
@@ -471,32 +470,30 @@ class SecureIntegrationTest(unittest.TestCase):
 
     def test_a_mitm_plaintext_hidden(self):
         alice = self.nodes["alice"]
-        alice.connect("bob")
+        connection = alice.connect("bob")
         self.relay.reset()
-        text = "BI-MAT-12345"
-        alice.send_to("bob", text)
-        self.wait_text("bob", text)
+        secret = b"BI-MAT-12345"
+        connection.send(frame.MsgType.PING, secret)
+        time.sleep(0.1)
         captured = self.relay.snapshot()
         self.assertGreater(len(captured), 0)
-        self.assertNotIn(text.encode("ascii"), captured)
+        self.assertNotIn(secret, captured)
 
     def test_b_tamper_closes_and_recovers(self):
         alice = self.nodes["alice"]
         bob = self.nodes["bob"]
         carol = self.nodes["carol"]
-        alice.connect("bob")
+        connection = alice.connect("bob")
         self.relay.reset()
         bob.bad_mac = 0
         bob.bad_frame = 0
         self.relay.tamper_client = True
-        try:
-            alice.send_to("bob", "tamper-message")
-        except PeerError:
-            pass
+        connection.send(frame.MsgType.PING, b"tamper")
         self.wait_until(
             lambda: bob.bad_mac + bob.bad_frame > 0,
             message="tamper stats",
         )
+        self.relay.reset()
         carol.send_to("alice", "carol-still-ok")
         self.wait_text("alice", "carol-still-ok")
         alice.disconnect("bob")
@@ -506,19 +503,17 @@ class SecureIntegrationTest(unittest.TestCase):
     def test_c_replay_rejected(self):
         alice = self.nodes["alice"]
         bob = self.nodes["bob"]
-        alice.connect("bob")
+        connection = alice.connect("bob")
         self.relay.reset()
         bob.bad_mac = 0
         bob.bad_frame = 0
         self.relay.replay_client = True
-        try:
-            alice.send_to("bob", "replay-message")
-        except PeerError:
-            pass
+        connection.send(frame.MsgType.PING, b"replay")
         self.wait_until(
             lambda: bob.bad_mac + bob.bad_frame > 0,
             message="replay stats",
         )
+        self.relay.reset()
         alice.disconnect("bob")
         alice.send_to("bob", "after-replay")
         self.wait_text("bob", "after-replay")
@@ -528,12 +523,9 @@ class SecureIntegrationTest(unittest.TestCase):
         alice.disconnect("bob")
         self.relay.reset()
         self.relay.tamper_server_all = True
-        status, _, body = self.request(
-            "alice", "POST", "/send-peer",
-            {"target": "bob", "text": "bad-proof"},
-        )
-        self.assertEqual(status, 502, body)
-        self.relay.tamper_server_all = False
+        with self.assertRaises(PeerError):
+            alice.connect("bob")
+        self.relay.reset()
         alice.disconnect("bob")
         alice.send_to("bob", "after-proof")
         self.wait_text("bob", "after-proof")
@@ -718,37 +710,24 @@ class SecureIntegrationTest(unittest.TestCase):
         old = alice.connect("bob")
         old.sock.close()
         time.sleep(0.1)
-        text = "http-after-dead-{}".format(time.time())
+        replacement = alice._ensure_connection("bob")
+        self.assertIsNot(replacement, old)
+        text = "relay-after-dead-{}".format(time.time())
+        alice.send_to("bob", text)
+        self.wait_text("bob", text)
+
+    def test_j_tracker_broadcast_delivers_once(self):
+        alice = self.nodes["alice"]
+        text = "broadcast-relay-{}".format(time.time())
         status, _, body = self.request(
-            "alice", "POST", "/send-peer",
-            {"target": "bob", "text": text},
+            "alice", "POST", "/broadcast-peer", {"text": text}
         )
         self.assertEqual(status, 200, body)
-        self.wait_text("bob", text)
-        self.assertIsNot(alice._outgoing.get("bob"), old)
-
-    def test_j_broadcast_continues_after_one_peer_fails(self):
-        alice = self.nodes["alice"]
-        original = alice._send_payload
-
-        def send_or_fail(target, msg_type, payload):
-            if target == "bob":
-                raise PeerError("down", status=502)
-            return original(target, msg_type, payload)
-
-        text = "broadcast-partial-{}".format(time.time())
-        with mock.patch.object(
-            alice, "_send_payload", side_effect=send_or_fail
-        ):
-            status, _, body = self.request(
-                "alice", "POST", "/broadcast-peer",
-                {"text": text},
-            )
-        self.assertEqual(status, 200, body)
         result = json.loads(body)
-        self.assertIn("bob", [item["peer"]
-                              for item in result["failed"]])
+        self.assertIn("bob", result["delivered"])
         self.assertIn("carol", result["delivered"])
+        self.assertEqual(result["failed"], [])
+        self.assertEqual(len(self.wait_text("bob", text)), 1)
         self.wait_text("carol", text)
 
     def test_z_logout_clears_key_cache(self):

@@ -31,13 +31,6 @@ import socket
 import time
 from http import HTTPStatus
 
-# Import streaprous raw connection functions
-from streaprous_socket.streaprous_raw_connection import (
-    run_conn_recv,
-    run_conn_send,
-    close_connection
-)
-
 class HttpAdapter:
     """
     A mutable :class:`HTTP adapter <HTTP adapter>` for managing client connections
@@ -156,7 +149,9 @@ class HttpAdapter:
             req.headers.pop("x-client-ip", None)
             req.headers["x-client-ip"] = addr[0]
             req.headers["x-query"] = req.query
-        print("[HttpAdapter] Invoke handle_client connection {}".format(addr))
+        print("[HttpAdapter] {} {} from {}".format(
+            req.method, req.path, addr
+        ))
 
         # Handle request hook
         response = b""
@@ -217,7 +212,13 @@ class HttpAdapter:
         # Response handler
         resp = self.response
 
-        print("[HttpAdapter] Invoke handle_client_raw for {}:{}".format(conn_info.client_ip, conn_info.client_port))
+        from streaprous_socket.streaprous_raw_connection import (
+            run_conn_recv,
+        )
+
+        print("[HttpAdapter] raw connection from {}:{}".format(
+            conn_info.client_ip, conn_info.client_port
+        ))
 
         # Receive data using streaprous raw connection
         data = run_conn_recv(raw_socket, conn_info)
@@ -242,7 +243,7 @@ class HttpAdapter:
         
         # Send response using streaprous raw connection
         response = response if isinstance(response, bytes) else response.encode("utf-8")
-        print(f"[HttpAdapter] HTTP Response ({len(response)} bytes): {response[:200]}")
+        print("[HttpAdapter] raw response {} bytes".format(len(response)))
         #
         # TODO run_conn_send packet
         # run_conn_send(..)

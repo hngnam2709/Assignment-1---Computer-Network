@@ -1,14 +1,18 @@
-# CO3094 Assignment 1 — Chat P2P + HTTP StreapRous
+# CO3094 Assignment 1 — Chat relay + truyền tệp P2P
 
-Ứng dụng cộng tác chat/file P2P: tracker xác thực và giới thiệu peer, tin nhắn/file đi trực
-tiếp giữa peer qua TCP, UI web bằng HTML/CSS/JS thuần, UDP chỉ dùng cho presence/discovery.
+Ứng dụng chat và truyền tệp: tracker xác thực rồi relay tin riêng, toàn mạng và theo kênh;
+tệp đi trực tiếp giữa peer qua TCP. UI dùng HTML/CSS/JS thuần, UDP chỉ dùng cho
+presence/discovery.
 Chạy trên Linux, macOS hoặc Windows/WSL; **không cần `pip install`** cho runtime.
 
 ```text
 Browser ──HTTP──> Proxy ──Host──> Peer HTTP
-                                  │  TCP P2P (chat + file)
+                                  │  HTTP chat relay + long-poll
                                   ▼
 Tracker HTTP + UDP presence <──── peer đăng ký / heartbeat
+                                  ▲
+                                  │  TCP P2P mã hóa (chỉ tệp)
+                               Peer nhận
 ```
 
 ## 0. Yêu cầu
@@ -21,8 +25,8 @@ Tracker HTTP + UDP presence <──── peer đăng ký / heartbeat
 ## 1. Lấy mã và tạo môi trường (tùy chọn)
 
 ```bash
-git clone <URL_REPO_CUA_BAN> AI-Agent-Lab
-cd AI-Agent-Lab/sample_code/CO3094_streaprous
+git clone <URL_REPO_CUA_BAN> Assignment-1---Computer-Network
+cd Assignment-1---Computer-Network
 python3 --version
 ```
 
@@ -142,11 +146,11 @@ python3 scripts/simulate.py --peers 20
 
 Kết quả mong đợi:
 
-- `unittest`: **145 test OK**, 1 skip broadcast best-effort.
-- `check_style`: `PASS` trên 33 file mới, 0 vi phạm.
+- `unittest`: **149 test OK**, 1 skip broadcast best-effort.
+- `check_style`: `PASS` trên 30 file được audit, 0 vi phạm.
 - `audit_constraints`: `PASS (0 failures)` và đủ 7 route bắt buộc.
-- `simulate`: `PASS` cho N=10 và N=20, có bảng thời gian từng bước; tracker không thấy
-  marker chat.
+- `simulate`: `PASS` cho N=10 và N=20, kiểm đúng tập người nhận và xác nhận tracker
+  không ghi nội dung chat vào log.
 
 Smoke test nhanh:
 
@@ -174,7 +178,8 @@ python3 -m unittest tests.test_simulate_smoke -v
 - **Cookie/tab:** mỗi peer dùng cookie riêng; dùng tab ẩn danh để tránh đè phiên.
 - **WSL không có root/raw socket:** đã chọn socket TCP chuẩn; không cần chạy `start_backend.py`.
 - **401:** chưa đăng nhập hoặc cookie hết hạn; đăng nhập lại.
-- **502:** peer đích chưa online/không kết nối được; kiểm tra tracker `/get-list`.
+- **404 khi chat:** người nhận chưa online; kiểm tra tracker `/get-list`.
+- **502 khi gửi tệp:** peer đích không kết nối TCP được hoặc tracker không truy cập được.
 - **UDP broadcast không chạy:** discovery unicast vẫn hoạt động; test broadcast sẽ skip.
 
 ## 11. Cấu trúc chính
@@ -193,5 +198,6 @@ python3 -m unittest tests.test_simulate_smoke -v
 ## 12. Code of ethics
 
 Mã nguồn dùng cho mục đích học tập CO3093/CO3094. Không sao chép bài của nhóm khác,
-không dùng thư viện ngoài chưa được duyệt, không log khóa/nonce/plaintext. Khi dùng lại
+không dùng thư viện ngoài chưa được duyệt, không log mật khẩu/cookie/nội dung chat/dữ liệu
+tệp/khóa/nonce. Khi dùng lại
 ý tưởng hoặc đoạn mã tham khảo, ghi nguồn rõ trong báo cáo. Xem `LICENSE`.

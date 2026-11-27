@@ -120,6 +120,44 @@ class StateTest(unittest.TestCase):
             state.add_channel("g", "bob"), ["alice", "bob"]
         )
 
+    def test_relay_recipients(self):
+        state = TrackerState()
+        for name in USERS:
+            state.submit_info(name, "127.0.0.1", 8000, 8001, now=10)
+        direct = state.relay_message(
+            "alice", "private", target="bob", now=10
+        )
+        self.assertEqual(direct["delivered"], ["bob"])
+        self.assertEqual(
+            state.relay_inbox("carol")["messages"], []
+        )
+        state.add_channel("team", "alice")
+        state.add_channel("team", "bob")
+        channel = state.relay_message(
+            "alice", "channel", channel="team", now=10
+        )
+        self.assertEqual(channel["delivered"], ["bob"])
+        broadcast = state.relay_message("alice", "all", now=10)
+        self.assertEqual(broadcast["delivered"], ["bob", "carol"])
+        bob = state.relay_inbox("bob")["messages"]
+        self.assertEqual(len({item["id"] for item in bob}), len(bob))
+
+    def test_tracker_import_does_not_require_netifaces(self):
+        code = (
+            "import builtins; original = builtins.__import__; "
+            "builtins.__import__ = lambda name, *args, **kwargs: "
+            "(_ for _ in ()).throw(ImportError('blocked')) "
+            "if name == 'netifaces' else original(name, *args, **kwargs); "
+            "import start_tracker"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", code], cwd=str(ROOT),
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(
+            result.returncode, 0, result.stdout + result.stderr
+        )
+
 
 class TrackerHttpTest(unittest.TestCase):
     @classmethod
@@ -208,6 +246,8 @@ class TrackerHttpTest(unittest.TestCase):
             ("GET", "/get-list", None),
             ("POST", "/submit-info", {}),
             ("POST", "/add-list", {}),
+            ("POST", "/relay", {}),
+            ("GET", "/relay-inbox", None),
             ("POST", "/heartbeat", {}),
             ("POST", "/logout", {}),
         ]

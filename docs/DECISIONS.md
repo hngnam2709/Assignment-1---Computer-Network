@@ -6,7 +6,8 @@ Mọi quyết định thiết kế từ nay ghi vào đây. Nguồn: giảng vi�
 |---|---|---|---|
 | 2026-11-08 | Reliable file transfer trên TCP/`streaprous_socket` là **chấp nhận được**. | Giảng viên | Bỏ lớp reliable UDP; file dùng TCP + framing/chunking/sha256. |
 | 2026-11-08 | **Chỉ dùng thư viện chuẩn**; không dùng `cryptography` hay bất kỳ gói ngoài nào. | Giảng viên | AEAD stdlib (`hmac` + `hashlib`, encrypt-then-MAC) là bản cài **chính thức**; runtime 0 gói ngoài. |
-| 2026-11-09 | Chat/file qua **TCP**; heartbeat + discovery qua **UDP**. | Đề Assignment 1 mục 6; giảng viên đã chấp nhận TCP cho file | Giữ TCP cho chat/file; thêm UDP presence cổng 9001 ở B8; tracker cấp `hb_key`. |
+| 2026-11-09 | File qua **TCP**; heartbeat + discovery qua **UDP**. | Đề Assignment 1 mục 6; giảng viên đã chấp nhận TCP cho file | Giữ TCP cho file; thêm UDP presence cổng 9001 ở B8; tracker cấp `hb_key`. |
+| 2026-11-28 | Chat phải đi qua tracker; file vẫn P2P TCP. | Yêu cầu Mốc 5 và quyết định TCP cho file | Tracker relay direct/all/channel; peer long-poll queue; AEAD chỉ còn bảo vệ file P2P. |
 
 ## B2 — Môi trường & kênh P2P
 
@@ -64,20 +65,18 @@ Tổng sửa framework: ~29 dòng. Không viết lại module.
   `Content-Length`, tuple response và chèn IP nguồn; tách helper không
   giảm tổng code nên không làm.
 
-## B4 — Chat P2P trên TCP + routing
+## B4/B5 — Chat relay tại tracker
 
-- **Rubric 5:** `/send-peer` (unicast) và `/broadcast-peer` (all/channel)
-  nằm ở peer daemon; tracker chỉ giới thiệu peer, **không forward tin**;
-  tin đi trực tiếp qua TCP peer↔peer.
-- HELLO/HELLO_ACK chỉ kiểm username có trong tracker → **tin cậy yếu**
-  cho tới B9 (xác thực thật bằng `K_AB`).
-- Mỗi peer gửi qua outgoing riêng; incoming chỉ nhận; mỗi outgoing có
-  send-lock. Kho tin ring 500, seq cục bộ, bỏ `id` trùng; `/inbox`
-  trả toàn bộ + `last_seq`.
+- **Rubric 5:** API trình duyệt `/send-peer` và `/broadcast-peer` giữ nguyên, nhưng peer
+  gửi nội dung đến `POST /relay`. Tracker lấy sender từ cookie, chọn direct/all/channel và
+  xếp hàng đúng một lần cho từng người nhận. Peer nhận long-poll `/relay-inbox`, sau đó ghi
+  vào kho tin ring 500 để `/inbox` của browser tiếp tục hoạt động.
+- Chat cần tracker hoạt động; không còn fallback gửi `MSG` P2P.
 - `/get-channels` chỉ trả kênh mà người gọi là thành viên.
 - Test in-process dùng `create_peer_app(node)`; tracker + 3 peer chạy
   thread, tắt bằng `node.stop()`.
-- **Sửa framework B4: 0 dòng.**
+- Tracker xử lý plaintext chat nhưng log HTTP chỉ giữ method/path/địa chỉ, không giữ body,
+  cookie hay header.
 
 ## B5 — UI tối thiểu + long-poll
 
@@ -156,7 +155,7 @@ Tổng sửa framework B5: **14 dòng thêm / 3 xóa (≤15)**.
 - Discovery: unicast `127.0.0.1:<udp_port>` là đường kiểm thử chính; broadcast
   `255.255.255.255` là **best-effort**, test `skipTest` nếu môi trường chặn broadcast.
 - **PING/PONG:** mỗi kết nối outgoing có reader + thread PING; PING/PONG là frame mã hóa,
-  dùng cùng send-lock và cùng `SecureChannel` với chat/file. `PING_INTERVAL=20 s`,
+  dùng cùng send-lock và cùng `SecureChannel` với file. `PING_INTERVAL=20 s`,
   `PING_TIMEOUT=30 s`; quá hạn → đóng kết nối và xóa khỏi bảng outgoing.
 - **Reconnect:** mọi lần nối lại là handshake v2 mới (nonce mới, khóa phiên mới, counter 0);
   không tái dùng `SecureChannel` cũ. Handshake lỗi → xóa `K_AB` cache → lấy lại từ tracker
@@ -177,8 +176,9 @@ Tổng sửa framework B5: **14 dòng thêm / 3 xóa (≤15)**.
 
 ## B9 — Mã hóa payload P2P (rubric 8)
 
-- **Phạm vi:** mọi frame sau `HELLO_ACK` (`MSG`, `FILE_*`, `PING`/`PONG`, `BYE`, `ERROR`) đều
-  được mã hóa. `HELLO`/`HELLO_ACK` là plaintext preface nhưng `HELLO_ACK` có `proof` HMAC.
+- **Phạm vi:** mọi frame sau `HELLO_ACK` (`FILE_*`, `PING`/`PONG`, `BYE`, `ERROR`, và
+  `MSG` tương thích test cũ) đều được mã hóa. Luồng chat sản phẩm đi HTTP qua tracker nên
+  không có E2EE. `HELLO`/`HELLO_ACK` là plaintext preface nhưng ACK có `proof` HMAC.
 - **Khóa cặp stateless:** tracker giữ `master_secret` 32 byte **trong RAM**, sinh mới mỗi lần
   khởi động. `K_AB = HMAC-SHA256(master, "STRP-K|" + min(A,B) + "|" + max(A,B))`.
   `POST /session-key {"peer": X}` lấy danh tính từ **cookie**, không nhận `caller` từ body;
@@ -192,7 +192,7 @@ Tổng sửa framework B5: **14 dòng thêm / 3 xóa (≤15)**.
 - **AEAD stdlib:** keystream `SHAKE-256(k_enc || nonce)`; ciphertext = plaintext XOR keystream;
   tag = `HMAC-SHA256(k_mac, aad || nonce || ciphertext)[:16]`, AAD = 5 byte header.
   Nhận: **kiểm tag trước**, chỉ tăng counter/giải mã khi tag đúng; sai → `bad_mac`, đóng.
-- **Send-lock:** counter + mã hóa + `sendall` trong cùng lock; chat/PING/file có thể gửi từ
+- **Send-lock:** counter + mã hóa + `sendall` trong cùng lock; PING/file có thể gửi từ
   nhiều thread. Nhận mỗi kết nối chỉ 1 thread đọc.
 - **Plaintext/replay/sửa gói/khóa sai:** đều đóng kết nối; thống kê `bad_mac`, `bad_frame`,
   `auth_fail` (không crash, không log bí mật). `HELLO`/`HELLO_ACK` sau `READY` → `bad_frame`.
@@ -208,7 +208,7 @@ Tổng sửa framework B5: **14 dòng thêm / 3 xóa (≤15)**.
 | Sửa gói / sửa header / tag | **CHẶN**: tag sai → đóng, `bad_mac`/`bad_frame`. |
 | Replay / mất frame / đảo frame | **CHẶN**: counter kỳ vọng khác → tag sai → đóng. |
 | Giả mạo peer không có `K_AB` | **CHẶN**: proof sai hoặc frame đầu tag sai → đóng, `auth_fail`/`bad_mac`. |
-| Kênh HTTP browser↔peer, peer↔tracker | **GIỚI HẠN**: plaintext; không nằm trong rubric 8. |
+| Chat HTTP peer↔tracker | **GIỚI HẠN**: plaintext, tracker đọc nội dung để định tuyến; không E2EE. |
 | Tracker biết `K_AB` (giữ master) | **GIỚI HẠN**: tracker là trusted; không chống tracker độc hại. |
 | Không forward secrecy / không rekey | **GIỚI HẠN**: mất khóa dài hạn lộ phiên cũ; ngoài phạm vi B9. |
 | Mật mã tự dựng, không chuẩn hóa | **GIỚI HẠN**: đây là AEAD giáo dục do ràng buộc chỉ stdlib; thực tế dùng AES-GCM/ChaCha20-Poly1305. |
@@ -219,7 +219,7 @@ Tổng sửa framework B5: **14 dòng thêm / 3 xóa (≤15)**.
 - `tests/test_secure.py`: round-trip rỗng/1B/64KB/4MiB-17 + mọi type; lật bit mọi vị trí;
   replay/mất/đảo; sai khóa/hướng; nonce 10.000 frame; MITM relay (plaintext không lộ);
   tamper → đóng + carol không ảnh hưởng + gửi lại được; replay relay; forged peer/HELLO v1/
-  plaintext sau ACK; proof sai → `/send-peer` 502; `/session-key` 401/404/cách ly;
+  plaintext sau ACK; proof sai → kết nối P2P bị từ chối; `/session-key` 401/404/cách ly;
   3×50 đồng thời + PING/PONG; file 5MB mã hóa sha256 khớp.
 - Toàn bộ suite B1–B9 + B8 bổ sung: **127 test OK**, gồm B7 8MB không HoL.
 
@@ -231,14 +231,15 @@ Tổng sửa framework B5: **14 dòng thêm / 3 xóa (≤15)**.
 - Sửa lỗi mẫu khi audit phát hiện: `__init__.py` dùng `apps.sampleapp`;
   `daemon/utils.py` dùng `urllib.parse`.
 - Đóng `stdout` của sample server trong test để hết `ResourceWarning`.
-- Style: `scripts/check_style.py` PASS trên 33 file mới (dòng ≤79, docstring,
+- Style: `scripts/check_style.py` PASS trên 30 file được audit (dòng ≤79, docstring,
   không bare except, không print ngoài script, không TODO/FIXME).
 - Audit: `scripts/audit_constraints.py` PASS; import ngoài stdlib chỉ còn
   `netifaces` của nhánh raw mẫu; đủ 7 route bắt buộc; không secret/db tracked.
-- Simulation: N=10 PASS (20.105s), N=20 PASS (23.735s); tracker không thấy marker;
+- Simulation sau relay: N=10 PASS (24.610s), N=20 PASS (38.234s); đúng recipient,
+  không trùng và tracker không ghi marker vào log;
   kill -9 offline trong 14.395s/13.562s (≤ TTL+5); cleanup sạch.
 - Smoke: `tests/test_simulate_smoke.py` N=3 PASS.
-- Full suite hiện tại: **145 test OK, 1 skip, 0 ResourceWarning**; lần P1.5 59.462s.
+- Full suite hiện tại: **149 test OK, 1 skip** trong 88.121s trên Windows.
 - Clean-clone README check PASS: clone không có `db/`/`__pycache__`; seed user; tracker +
   2 peer + proxy `/ping`; login alice/bob; gửi và nhận tin qua urllib.
 - Đồng bộ `docs/DESIGN.md` theo code thực tế: UI long-poll (không EventSource/SSE),

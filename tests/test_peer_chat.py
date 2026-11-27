@@ -270,6 +270,12 @@ class PeerChatTest(unittest.TestCase):
         for name in ("bob", "carol"):
             hits = self.wait_for_text(name, text)
             self.assertEqual(len(hits), 1)
+        sender_hits = [
+            message for message in self.inbox("alice")
+            if message["id"] == result["msg_id"]
+        ]
+        self.assertEqual(len(sender_hits), 1)
+        self.assertEqual(sender_hits[0]["direction"], "out")
 
     def test_channel_broadcast(self):
         channel = "b4-general-{}".format(time.time())
@@ -291,7 +297,6 @@ class PeerChatTest(unittest.TestCase):
         self.assertEqual(carol_hits, [])
 
     def test_no_tracker(self):
-        self.nodes["alice"].connect("bob")
         original = self.nodes["alice"].tracker.base_url
         text = "uniq-offline-{}".format(time.time())
         try:
@@ -304,10 +309,23 @@ class PeerChatTest(unittest.TestCase):
             )
         finally:
             self.nodes["alice"].tracker.base_url = original
-        self.assertEqual(status, 200)
+        self.assertEqual(status, 502)
         self.assertEqual(
-            len(self.wait_for_text("bob", text)), 1
+            [m for m in self.inbox("bob") if m["text"] == text], []
         )
+
+    def test_tracker_uses_authenticated_sender(self):
+        text = "auth-sender-{}".format(time.time())
+        client = self.tracker_client("alice")
+        status, body, _ = client._request(
+            "POST", "/relay",
+            {"target": "bob", "text": text, "sender": "carol"},
+        )
+        self.assertEqual(status, 200)
+        hits = self.wait_for_text("bob", text)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["id"], body["msg_id"])
+        self.assertEqual(hits[0]["sender"], "alice")
 
     def test_concurrent_load(self):
         def sender(name):
@@ -418,7 +436,7 @@ class PeerChatTest(unittest.TestCase):
             "alice", "POST", "/send-peer",
             {"target": "bob", "text": "after-down"},
         )
-        self.assertEqual(status, 502)
+        self.assertEqual(status, 200)
         status, _, _ = self.request("alice", "GET", "/inbox")
         self.assertEqual(status, 200)
 
