@@ -7,9 +7,9 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 DEMO_USERS = {
-    "alice": "alice-demo",
-    "bob": "bob-demo",
-    "carol": "carol-demo",
+    "demo0": "matkhau0",
+    "demo1": "matkhau1",
+    "demo2": "matkhau2",
 }
 
 

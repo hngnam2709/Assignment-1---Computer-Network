@@ -65,8 +65,8 @@ bước này và mở peer bằng địa chỉ `127.0.0.1`.
 python3 scripts/seed_users.py
 ```
 
-Kết quả mong đợi: file `db/users.json` được tạo, in ra `alice: alice-demo`,
-`bob: bob-demo`, `carol: carol-demo`.
+Script tạo `db/users.json` và in thông tin đăng nhập demo
+`demo0 / matkhau0`, `demo1 / matkhau1`, `demo2 / matkhau2`.
 
 ## 4. Chạy tracker (terminal 1)
 
@@ -122,14 +122,26 @@ Mở trình duyệt:
   `http://127.0.0.1:9003`.
 - Dùng thêm tab ẩn danh nếu muốn đăng nhập nhiều user trên cùng host.
 
+### Đăng nhập demo từ một địa chỉ
+
+Sau khi tracker và ba peer đã chạy trên các cổng ở trên, mở thêm terminal:
+
+```bash
+python3 start_demo_login.py
+```
+
+Mở `http://127.0.0.1:9010` trong ba tab và đăng nhập bằng ba tài khoản khác nhau.
+Trang chung chuyển `demo0` sang cổng 9001, `demo1` sang 9002 và `demo2` sang 9003
+sau khi peer xác thực mật khẩu. Trang chỉ phục vụ trên loopback để demo cục bộ.
+
 ## 7. Kịch bản dùng thử 6 bước
 
-1. Đăng nhập `alice / alice-demo` ở tab thường, `bob / bob-demo` ở tab ẩn danh.
-2. Kiểm tra sidebar Online thấy user còn lại.
-3. Chọn `bob`, gửi tin riêng; bob thấy đúng tin, carol không thấy.
+1. Mở cả ba địa chỉ peer và đăng nhập lần lượt bằng `demo0`, `demo1`, `demo2`.
+2. Kiểm tra hai tài khoản còn lại xuất hiện trong danh sách Online.
+3. Từ `demo0`, gửi tin riêng cho `demo1` và kiểm tra `demo2` không nhận tin đó.
 4. Chọn **Tất cả**, gửi broadcast; các peer còn lại nhận đúng một lần.
 5. Tạo kênh, tham gia từ peer khác, gửi tin trong kênh; chỉ thành viên nhận.
-6. Gửi file từ tab alice sang bob; progress bar chạy; bấm link file để tải và kiểm tra.
+6. Gửi tệp từ `demo0` sang `demo1`, xem tiến độ rồi bấm link để tải và kiểm tra.
 
 Kết quả mong đợi: chat hiển thị realtime bằng long-poll; file có progress và tải được;
 không có WebSocket hay framework JS ngoài.

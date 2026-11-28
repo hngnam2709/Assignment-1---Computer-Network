@@ -143,7 +143,8 @@ function renderPeers() {
     const item = document.createElement("li");
     item.className = "peer";
     const dot = document.createElement("span");
-    dot.className = "dot " + (peer.connected ? "on" : "off");
+    // /peers only lists users who are online, even without a P2P link.
+    dot.className = "dot on";
     item.appendChild(dot);
     item.appendChild(document.createTextNode(peer.username));
     const badge = makeBadge("direct:" + peer.username);

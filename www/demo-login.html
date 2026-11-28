@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Đăng nhập demo · CO3094 Chat</title>
+<link rel="stylesheet" href="/static/css/chat.css">
+</head>
+<body>
+<form id="login-form" action="/demo-login" method="post">
+  <section class="login-intro">
+    <div class="login-logo">C</div>
+    <div class="login-intro-copy">
+      <h1>CO3094 Chat</h1>
+      <p class="login-lead">Mở trang này trong ba tab để demo ba peer cùng lúc.</p>
+    </div>
+  </section>
+  <section class="login-panel">
+    <div class="login-panel-head">
+      <h2>Đăng nhập demo</h2>
+      <p>Chọn tài khoản demo để vào peer tương ứng.</p>
+    </div>
+    <label for="username">Tên đăng nhập</label>
+    <input id="username" name="username" autocomplete="username"
+           placeholder="Ví dụ: demo0" required>
+    <label for="password">Mật khẩu</label>
+    <input id="password" name="password" type="password"
+           autocomplete="current-password" required>
+    <button type="submit">Đăng nhập</button>
+    <p id="login-error" class="error" role="alert"><!-- ERROR --></p>
+    <p class="login-note">Tài khoản demo: demo0 / demo1 / demo2</p>
+  </section>
+</form>
+</body>
+</html>
